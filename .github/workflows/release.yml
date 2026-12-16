@@ -113,6 +113,12 @@ jobs:
         if: matrix.build != 'alpine'
         shell: bash
         run: for rt in ${{ matrix.runtimes }}; do node bindings/node/npm/verify.mjs dist/npm/tarballs $rt; done
+      - name: Check the separate C1 SDK on the same native Node, Bun and Deno runtimes
+        if: matrix.build == 'native'
+        shell: bash
+        run: |
+          cargo build --locked --release -p fabric-runtime-typescript -p fabric-supervisor -p omni-fixture
+          node runtime/sdk/typescript/native.mjs
       # musl: the proof runs under Alpine (node:22-alpine), with npm and Bun's musl build; Deno has no musl build.
       - name: Clean install and run on Alpine (${{ matrix.runtimes }})
         if: matrix.build == 'alpine'

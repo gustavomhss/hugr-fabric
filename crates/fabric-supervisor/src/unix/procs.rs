@@ -105,15 +105,9 @@ pub(super) fn in_session(pid: i32, sid: i32) -> io::Result<bool> {
 // ---------------------------------------------------------------------------------------------- Linux
 
 #[cfg(target_os = "linux")]
-fn all_pids() -> Option<Vec<i32>> {
-    let mut pids = Vec::new();
-    for entry in std::fs::read_dir("/proc").ok()? {
-        if let Some(pid) = entry.ok()?.file_name().to_str().and_then(|s| s.parse().ok()) {
-            pids.push(pid);
-        }
-    }
-    Some(pids)
-}
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::all_pids;
 
 #[cfg(target_os = "linux")]
 struct Stat {
@@ -129,7 +123,7 @@ struct Stat {
 /// `/proc/<pid>/stat`; `Ok(None)` when the process is gone.
 #[cfg(target_os = "linux")]
 fn stat(pid: i32) -> io::Result<Option<Stat>> {
-    let raw = match std::fs::read(format!("/proc/{pid}/stat")) {
+    let raw = match std::fs::File::open(format!("/proc/{pid}/stat")).and_then(linux::read_stat) {
         Ok(raw) => raw,
         Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
         Err(e) => return Err(e),

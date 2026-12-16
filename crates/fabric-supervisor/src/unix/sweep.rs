@@ -18,7 +18,7 @@ use fabric_proto::{Ack, Msg, ProcEntry};
 use super::exits::{exited_msg, wait_exit};
 use super::procs::{self, Exiting, Inventory, Member};
 use super::sys::Reserve;
-use super::trees::{Exec, PIN_MAX, Stopping, Tree, Trees};
+use super::trees::{Exec, PIN_MAX, PIN_MIN, Stopping, Tree, Trees};
 use super::watch;
 
 /// Sweep interval while a tree is being stopped.
@@ -28,6 +28,19 @@ impl Trees {
     /// When the loop must sweep next, if any tree needs it.
     pub(super) fn next_wake(&self) -> Option<Instant> {
         self.map.values().any(needs_scan).then_some(self.next_scan)
+    }
+
+    /// On Linux a natural exit can share the next inventory with the owner's Stop or another
+    /// exit. The zombie still pins the session, and Exited is already queued. Never postpone
+    /// an existing scan. macOS needs its immediate view of members being torn down.
+    pub(super) fn schedule_exit_scan(&mut self, pending: Option<Instant>, stopping: bool, now: Instant) {
+        let at = if !stopping && cfg!(target_os = "linux") {
+            now + SWEEP
+        } else {
+            now
+        };
+        self.next_scan = pending.map_or(at, |due| due.min(at));
+        self.pin_backoff = PIN_MIN;
     }
 
     pub(super) fn sweep(&mut self, now: Instant, out: &mut Vec<Msg>) {
@@ -322,5 +335,45 @@ pub(super) fn reap(pid: i32) -> bool {
             (_, libc::ECHILD) => return true, // no longer our child: the number is not ours to signal
             _ => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_scan_keeps_earlier_deadlines_and_stop_priority() {
+        let mut trees = Trees::new(false);
+        let now = Instant::now();
+        let later = now + SWEEP;
+        trees.pin_backoff = PIN_MAX;
+        trees.schedule_exit_scan(None, false, now);
+        let first = if cfg!(target_os = "linux") { later } else { now };
+        assert_eq!(trees.next_scan, first);
+        assert_eq!(trees.pin_backoff, PIN_MIN);
+        trees.schedule_exit_scan(Some(first), false, now + SWEEP / 2);
+        assert_eq!(trees.next_scan, first);
+        trees.schedule_exit_scan(Some(now), false, later);
+        assert_eq!(trees.next_scan, now);
+        trees.schedule_exit_scan(Some(later), true, now);
+        assert_eq!(trees.next_scan, now);
+    }
+
+    #[test]
+    fn stop_preempts_passive_inventory_without_claiming_cleanup() {
+        let mut trees = Trees::new(false);
+        let id = trees.insert(i32::MAX, None, 0, Exec::Running);
+        for tree in trees.map.values_mut() {
+            tree.exit = Some(fabric_proto::Exit::Code(0));
+        }
+        let now = Instant::now();
+        trees.next_scan = now + PIN_MAX;
+        let mut replies = Vec::new();
+        trees.stop(Some(1), id, 0, now, &mut replies);
+        assert!(trees.next_wake().is_some_and(|due| due <= Instant::now()));
+        assert!(replies.is_empty());
+        assert_eq!(trees.active(), 1);
+        assert!(trees.map.values().all(|tree| tree.empty_scans == 0));
     }
 }

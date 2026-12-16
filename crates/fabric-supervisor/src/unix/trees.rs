@@ -163,19 +163,23 @@ impl Trees {
 
     /// Records root exits (without reaping) and sends `Exited` for roots that exec'd.
     pub(super) fn observe_exits(&mut self, out: &mut Vec<Msg>) {
+        // Capture the previous deadline before a newly exited root makes an idle timer relevant.
+        let pending = self.next_wake();
+        let mut stopping = false;
         let mut changed = false;
         for (&id, t) in &mut self.map {
             if t.exit.is_none() && !t.gone {
                 // A failure leaves the exit unrecorded; the next SIGCHLD or sweep asks again.
                 if let Ok(Some(exit)) = wait_exit(t.pid) {
                     t.exit = Some(exit);
+                    stopping |= t.stop.is_some();
                     changed = true;
                 }
             }
             exited_msg(id, t, out);
         }
         if changed {
-            self.scan_now();
+            self.schedule_exit_scan(pending, stopping, Instant::now());
         }
     }
 

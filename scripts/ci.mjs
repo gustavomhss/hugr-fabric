@@ -8,8 +8,9 @@
 //                                  docs block run for real, K4 on a release build and the npm packages (K9)
 //   --release --source-only       runs the source steps for native qualification, whose workflow owns K4 and K9
 //
-// A v* tag or RELEASE=1 means --release. TEST_FILTER is passed to `cargo test`. Stops at the first failing step and
-// prints how long each step took.
+// A v* tag or RELEASE=1 means --release. TEST_FILTER is passed to `cargo test`. Full manual runs collect independent
+// consumer and workspace failures together. Prerequisite failures always stop the gate immediately.
+import { workspaceTests } from "../runtime/qa/evidence/process-cut.mjs";
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -43,6 +44,33 @@ function host() {
   return spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
 }
 
+const qualification = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && !filter.length;
+function consumers(profile) {
+  const opts = ["--profile", join(target, profile), "--require-complete", "--reuse"];
+  return [
+    { name: "Fabric Rust host " + profile, cmd: ["cargo", "build", "--locked", "-p", "fabric-runtime-abi",
+      "--example", "rust_host", ...(profile === "release" ? ["--release"] : [])] },
+    { name: "installed Fabric consumers " + profile, collect: qualification, cmd: ["node", "runtime/qa/qualification/installed.mjs", profile] },
+    ...["bun", "deno"].map(runtime => ({
+      name: "installed Fabric " + runtime + " " + profile, collect: qualification,
+      cmd: npx("-p", runtime === "bun" ? "bun@1" : "deno@2", "node", "runtime/sdk/typescript/qualify.mjs",
+        "--host", runtime, ...opts),
+    })),
+  ];
+}
+
+function prepareProtobuf() {
+  const installed = () => spawnSync("protoc", ["--version"], { stdio: "inherit" }).status === 0;
+  if (installed()) return null;
+  const [program, ...args] = {
+    linux: ["sudo", "apt-get", "install", "-y", "protobuf-compiler"],
+    darwin: ["brew", "install", "protobuf"],
+    windows: ["choco", "install", "protoc", "-y", "--no-progress"],
+  }[os];
+  const setup = spawnSync(program, args, { stdio: "inherit", env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: "1" } });
+  return setup.status === 0 && installed() ? null : "protoc is required to qualify the isolated provider";
+}
+
 // Each step: a name, a command (array, run without a shell) or a function, the OSes it runs on, and whether only a
 // release runs it.
 const steps = [
@@ -64,6 +92,7 @@ const steps = [
   { name: "skill blocks (static)", on: lint, cmd: () => ["node", "scripts/readme-check/check.mjs", "--static", ...skillDocs()] },
   { name: "Fabric contracts (types)", on: lint, cmd: tsc("contracts/tsconfig.json") },
   { name: "Fabric contracts", cmd: ["node", "--experimental-strip-types", "--test", "contracts/v1.test.mjs"] },
+  { name: "Fabric runtime ABI catalog", cmd: ["node", "--test", "runtime/abi/catalog/catalog.test.mjs"] },
   // The separate C2 workspace cannot inherit the root cargo test filter.
   { name: "Fabric Intelligence B1", cmd: [os === "windows" ? "python" : "python3", "intelligence/ci.py"] },
   { name: "tsc", on: lint, cmd: tsc("bindings/node/tsconfig.json") },
@@ -76,10 +105,13 @@ const steps = [
   // The suite on this OS.
   { name: "build", cmd: ["cargo", "build", "--workspace", "--bins"] },
   { name: "build addon", cmd: ["cargo", "build", "-p", "hugr-fabric-node"] },
+  { name: "Fabric recovery evidence controls", cmd: ["node", "--test", "runtime/qa/evidence/controls.test.mjs", "runtime/sdk/agent/agent.test.mjs"] },
+  { name: "Fabric native provider", cmd: ["cargo", "build", "--locked", "-p", "fabric-runtime-abi", "-p", "fabric-runtime-typescript"] },
+  ...consumers("debug"),
   // The teeth of the docs-block checker. Its run cases need the workspace binaries and the addon built above, and network
   // once for TypeScript; the lint lane already fetches TypeScript, so Linux only.
   { name: "readme-check teeth", on: lint, cmd: ["node", "--test", "scripts/readme-check/check.test.mjs"] },
-  { name: "cargo test", cmd: ["cargo", "test", "--workspace", "--no-fail-fast", "--", ...filter] },
+  { name: "cargo test", collect: qualification, run: () => workspaceTests("cargo", ["test", "--workspace", "--no-fail-fast", "--", ...filter], filter.length > 0) },
   { name: "TS runner teeth", cmd: ["node", "bindings/node/test/teeth.mjs"] },
   { name: "TS contract (node 22)", cmd: ["node", "bindings/node/test/contract.mjs"] },
   { name: "TS idioms (node 22)", cmd: ["node", "bindings/node/test/idioms.mjs"] },
@@ -91,6 +123,19 @@ const steps = [
 
   { name: "quarantine (bun Windows)", on: ["windows"], cmd: bun("test", "bindings/node/test/quarantine-windows.test.ts"), env: checkoutSupervisor },
   { name: "selective stop (bun Windows)", on: ["windows"], cmd: bun("test", "bindings/node/test/selective-stop-windows.test.ts"), env: checkoutSupervisor },
+
+  // Isolate the unpublished cryptographic provider from ordinary builds.
+  ...(qualification ? [
+    { name: "Fabric release candidates", cmd: ["cargo", "build", "--locked", "--release",
+      "-p", "fabric-runtime-cli", "-p", "omni-fixture", "-p", "fabric-supervisor",
+      "-p", "fabric-runtime-abi", "-p", "fabric-runtime-typescript"] },
+    ...consumers("release"),
+    { name: "Fabric CLI origin continuity", collect: qualification, on: ["linux", "windows"], cmd: ["node", "runtime/qa/qualification/continuity.mjs"] },
+    { name: "Fabric LIB1 protobuf compiler", run: prepareProtobuf },
+    { name: "Fabric LIB1 isolated provider",
+      cmd: ["cargo", "test", "--locked", "--manifest-path", "runtime/transport/link/qualification/Cargo.toml",
+        "--target-dir", resolve(target, "link-qualification")] },
+  ] : []),
 
   // Release only.
   { name: "musl executables", on: ["linux"], release: true, cmd: ["cargo", "build", "--release", "-p", "fabric-supervisor", "-p", "fabric-service", "--target", "x86_64-unknown-linux-musl"] },
@@ -149,6 +194,7 @@ function packageSteps() {
 const plan = steps.filter((s) => (!s.on || s.on.includes(os)) && (!s.release || release));
 console.log(`ci: ${plan.length} steps on ${os}${release ? " (release)" : ""}`);
 const times = [];
+const failures = [];
 for (const s of plan) {
   console.log(`\n=== ${s.name}`);
   const t0 = Date.now();
@@ -163,12 +209,18 @@ for (const s of plan) {
   }
   times.push([s.name, (Date.now() - t0) / 1000]);
   if (failure) {
-    report();
+    failures.push(s.name);
     console.error(`\nci: FAILED at "${s.name}": ${failure}`);
+    if (s.collect) continue;
+    report();
     process.exit(1);
   }
 }
 report();
+if (failures.length) {
+  console.error("ci: failed steps: " + failures.join(", "));
+  process.exit(1);
+}
 console.log("\nci: green");
 
 function report() {
