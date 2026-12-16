@@ -2,7 +2,7 @@
 use super::*;
 use crate::admission::budget::Budget;
 use crate::owner::{Error, Opening, Origin, Owner};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 struct Store(Origin);
 impl Drop for Store {
@@ -12,17 +12,17 @@ impl Drop for Store {
 }
 
 fn temp() -> Result<Store, Error> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(std::io::Error::other)?
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("fabric-queue-{}-{stamp}", std::process::id()));
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|_| Error::Unavailable)?;
+    let path = std::env::temp_dir().join(format!("fabric-queue-{:032x}", u128::from_be_bytes(nonce)));
     std::fs::create_dir(&path)?;
-    Ok(Store(Origin {
-        directory: path.canonicalize()?,
+    let mut store = Store(Origin {
+        directory: path,
         name: "test".into(),
         binding: [3; 32],
-    }))
+    });
+    store.0.directory = store.0.directory.canonicalize()?;
+    Ok(store)
 }
 
 fn task(key: &str, scopes: &[&str]) -> Submission {

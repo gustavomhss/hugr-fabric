@@ -1,7 +1,7 @@
 //! Complete graph validation and owner-level sharing with a real fixture.
 use super::*;
 use crate::owner::{Error, Opening, Origin, Owner};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 fn definition(name: &str) -> Definition {
     Definition::new(name.into(), "program".into(), vec![])
@@ -33,10 +33,39 @@ fn reject_cycles_and_unprovable_dependencies_before_dispatch() {
 }
 
 struct Directory(std::path::PathBuf);
+impl Directory {
+    fn temp() -> Result<Self, Error> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Unavailable)?;
+        let path = std::env::temp_dir().join(format!("fabric-service-{:032x}", u128::from_be_bytes(nonce)));
+        Ok(Self::create(path)?)
+    }
+
+    fn create(path: std::path::PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
 impl Drop for Directory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn failed_creation_never_removes_another_origin() -> Result<(), Error> {
+    let original = Directory::temp()?;
+    let marker = original.0.join("owner");
+    std::fs::write(&marker, b"original")?;
+    assert!(matches!(
+        Directory::create(original.0.clone()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert_eq!(std::fs::read_to_string(&marker)?, "original");
+    drop(original);
+    assert!(!marker.try_exists()?);
+    Ok(())
 }
 
 async fn setup() -> Result<(Directory, Owner, String), Error> {
@@ -47,12 +76,7 @@ async fn setup() -> Result<(Directory, Owner, String), Error> {
         .ok_or(Error::Incompatible)?;
     let bin = |name: &str| root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     hugr_fabric::binding::supervisor(bin("hugr-fabric-supervisor")).map_err(|_| Error::Unavailable)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(std::io::Error::other)?
-        .as_nanos();
-    let dir = Directory(std::env::temp_dir().join(format!("fabric-service-{}-{stamp}", std::process::id())));
-    std::fs::create_dir(&dir.0)?;
+    let dir = Directory::temp()?;
     let origin = Origin {
         directory: dir.0.canonicalize()?,
         name: "local".into(),

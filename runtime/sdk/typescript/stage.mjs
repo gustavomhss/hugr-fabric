@@ -11,7 +11,7 @@ const libc = platform === "linux" ? process.report.getReport().header.glibcVersi
 export const target = [platform, arch, libc].filter(Boolean).join("-");
 export const supervisor = "hugr-fabric-supervisor" + (platform === "win32" ? ".exe" : "");
 const addon = platform === "win32" ? "fabric_runtime_typescript.dll"
-  : "libfabric_runtime_typescript." + (platform === "darwin" ? ".dylib" : "so");
+  : "libfabric_runtime_typescript" + (platform === "darwin" ? ".dylib" : ".so");
 export const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 export function describe(profile) {

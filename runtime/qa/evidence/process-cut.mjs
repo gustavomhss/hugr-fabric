@@ -68,18 +68,35 @@ export function assessProcess(proof) {
   return { verdict: "proven", fault: "process", observations: seen.size };
 }
 
+// Cargo can relink the debug DLL when enabling dev-only features. Pin the
+// installed wheel before Cargo starts, independently of that output directory.
+function installedWheel() {
+  const receipt = join(process.env.CARGO_TARGET_DIR ?? "target", "debug", "fabric-python", "candidate.json");
+  const { sha256 } = JSON.parse(readFileSync(receipt, "utf8"));
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) throw new Error("Invalid wheel receipt");
+  return sha256;
+}
+
 export function workspaceTests(command, args, filtered) {
   if (filtered) {
     const run = spawnSync(command, args, { stdio: "inherit" });
     return run.status === 0 ? null : "filtered tests failed";
   }
+  let wheel;
+  try {
+    wheel = installedWheel();
+  } catch (error) {
+    // Keep collecting diagnostics for independent tests even after a failed install.
+    console.error("No verified wheel for the workspace observer", error.message);
+  }
   const attempt = randomUUID();
   const dir = mkdtempSync(join(tmpdir(), "fabric-cut-"));
   try {
     const run = spawnSync(command, args, { stdio: "inherit",
-      env: { ...process.env, FABRIC_CUT_ATTEMPT: attempt, FABRIC_CUT_DIR: dir } });
+      env: { ...process.env, FABRIC_CUT_ATTEMPT: attempt, FABRIC_CUT_DIR: dir,
+        FABRIC_PYTHON_WHEEL_SHA256: wheel ?? "" } });
     const proof = { run: process.env.GITHUB_RUN_ID, sha: process.env.GITHUB_SHA,
-      platform: process.platform, arch: process.arch, attempt, exit: run.status };
+      platform: process.platform, arch: process.arch, attempt, wheel, exit: run.status };
     try {
       const load = file => JSON.parse(readFileSync(join(dir, file), "utf8"));
       proof.facts = load("d05.json");
@@ -93,6 +110,7 @@ export function workspaceTests(command, args, filtered) {
     proof.sha256 = createHash("sha256").update(JSON.stringify(proof)).digest("hex");
     console.log("FABRIC_PROCESS_CUT=" + JSON.stringify(proof));
     if (run.status !== 0) return "cargo test failed: " + (run.error?.message ?? run.signal ?? run.status);
+    if (!wheel) return "missing installed Python wheel receipt";
     return proof.assessment.verdict === "proven" ? null : proof.assessment.reason;
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });

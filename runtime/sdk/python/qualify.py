@@ -10,18 +10,48 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import BinaryIO
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from stage import CATALOG, build, layout
 
 
+def stream_digest(src: BinaryIO) -> str:
+    h = hashlib.sha256()
+    for block in iter(lambda: src.read(1024 * 1024), b''):
+        h.update(block)
+    return h.hexdigest()
+
+
 def digest(path: Path) -> str:
     with path.open('rb') as src:
-        h = hashlib.sha256()
-        for block in iter(lambda: src.read(1024 * 1024), b''):
-            h.update(block)
-    return h.hexdigest()
+        return stream_digest(src)
+
+
+def archive_hashes(wheel: Path, names: tuple[str, str]) -> dict[str, str]:
+    prefix = "hugr_fabric/_native/"
+    hashes = {}
+    with zipfile.ZipFile(wheel) as archive:
+        members = [p for p in archive.namelist() if p.startswith(prefix)]
+        if sorted(members) != sorted(prefix + name for name in names):
+            raise RuntimeError("Unexpected wheel members in native")
+        for name in names:
+            with archive.open(prefix + name) as src:
+                hashes[name] = stream_digest(src)
+    return hashes
+
+
+def installed_components(package: Path, hashes: dict[str, str]) -> list[Path]:
+    native = package / "hugr_fabric" / "_native"
+    binaries = sorted(path for path in native.iterdir() if path.is_file())
+    if [p.name for p in binaries] != sorted(hashes):
+        raise RuntimeError("Unexpected installed native files")
+    for path in binaries:
+        if digest(path) != hashes[path.name]:
+            raise RuntimeError(f"Installed component differs from receipt: native.{path.name}")
+    return binaries
 
 
 def install(root: Path, wheel: Path, package: Path) -> None:
@@ -45,8 +75,12 @@ def run(root: Path, package: Path, fixture: Path, *opts: str) -> None:
                    cwd=root, env=env, check=True, timeout=90)
 
 
-def identity(profile: Path, version: str) -> dict:
+def identity(profile: Path, version: str, *, wheel: Path | None = None) -> dict:
     stem, tag, lib, supervisor = layout(version)
+    # The installed matrix binds the package to the build. Cargo may relink
+    # the ABI for tests, so the observer must hash the retained archive itself.
+    names = (lib, supervisor)
+    hashes = archive_hashes(wheel, names) if wheel else {name: digest(profile / name) for name in names}
     source = HERE / "hugr_fabric"
     inputs = [HERE / "stage.py", HERE / "observer.py", *sorted(CATALOG.glob("*.json")),
               *(p for p in sorted(source.iterdir()) if p.suffix in {".py", ".pyi"} or p.name == "py.typed")]
@@ -55,7 +89,7 @@ def identity(profile: Path, version: str) -> dict:
         "revision": os.getenv("HUGR_PROOF_HEAD") or os.getenv("GITHUB_SHA"),
         "run": os.getenv("GITHUB_RUN_ID"), "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
         "inputs": {f"{p.parent.name}/{p.name}": digest(p) for p in inputs},
-        "native": {name: digest(profile / name) for name in (lib, supervisor)},
+        "native": hashes,
     }
 
 
@@ -74,30 +108,49 @@ def preserve(profile: Path, wheel: Path, info: dict) -> None:
         os.replace(receipt, store / receipt.name)
 
 
-def observer_wheel(profile: Path, root: Path, args: argparse.Namespace) -> tuple[Path, str]:
+def observer_wheel(profile: Path, root: Path, args: argparse.Namespace) -> tuple[Path, str, dict[str, str]]:
     store = profile / "fabric-python"
     receipt = store / "candidate.json"
     # The full workspace gate always follows the installed matrix. A focused
     # test with just the native binaries can still stage a standalone client.
-    required = args.reuse or "FABRIC_CUT_ATTEMPT" in os.environ
+    pinned = os.getenv("FABRIC_PYTHON_WHEEL_SHA256")
+    if "FABRIC_CUT_ATTEMPT" in os.environ and not pinned:
+        raise RuntimeError("Missing FABRIC_PYTHON_WHEEL_SHA256 for workspace qualification")
+    required = args.reuse or pinned is not None
     if not required and not store.exists():
         wheel = build(profile, root, args.version)
         print("FABRIC_PYTHON_OBSERVER_SOURCE=standalone")
-        return wheel, digest(wheel)
+        return wheel, digest(wheel), identity(profile, args.version)["native"]
     info = json.loads(receipt.read_text(encoding="utf-8"))
-    expected = identity(profile, args.version)
-    wheel = root / expected["wheel"]
+    stem, tag, _, _ = layout(args.version)
+    wheel = root / f"{stem}-{tag}.whl"
+    if not isinstance(info, dict) or info.get("wheel") != wheel.name:
+        raise RuntimeError("Observer candidate mismatch: wheel")
     shutil.copyfile(store / wheel.name, wheel)
     sha = digest(wheel)
-    if info != {**expected, "sha256": sha, "bytes": wheel.stat().st_size}:
-        raise RuntimeError("Observer wheel differs from the installed matrix candidate")
+    if pinned is not None and pinned != sha:
+        raise RuntimeError("Observer candidate mismatch: FABRIC_PYTHON_WHEEL_SHA256")
+    if info.get("sha256") != sha:
+        raise RuntimeError("Observer candidate mismatch: sha256")
+    expected = identity(profile, args.version, wheel=wheel)
+    expected.update(sha256=sha, bytes=wheel.stat().st_size)
+    if info.keys() - expected.keys():
+        raise RuntimeError("Observer candidate mismatch: unexpected receipt fields")
+    for key, value in expected.items():
+        if key not in info or info[key] != value:
+            # Restrict diagnostics to field names from trusted local inputs.
+            if isinstance(value, dict) and isinstance(info.get(key), dict):
+                for name, item in value.items():
+                    if info[key].get(name) != item:
+                        raise RuntimeError(f"Observer candidate mismatch: {key}.{name}")
+            raise RuntimeError(f"Observer candidate mismatch: {key}")
     print("FABRIC_PYTHON_OBSERVER_SOURCE=matrix")
-    return wheel, sha
+    return wheel, sha, expected["native"]
 
 
 def qualify(profile: Path, root: Path, args: argparse.Namespace) -> None:
     if args.observer_dir:
-        wheel, sha = observer_wheel(profile, root, args)
+        wheel, sha, hashes = observer_wheel(profile, root, args)
         directory = args.observer_dir.resolve()
         if directory.exists() and any(directory.iterdir()):
             raise ValueError("Use a new, private directory for the installed observer")
@@ -105,6 +158,7 @@ def qualify(profile: Path, root: Path, args: argparse.Namespace) -> None:
         # pip stages on the destination volume, which can differ from TEMP on Windows.
         with tempfile.TemporaryDirectory(dir=directory) as work:
             install(Path(work), wheel, directory / "installed")
+        installed_components(directory / "installed", hashes)
         shutil.copy2(HERE / "observer.py", directory)
         if digest(wheel) != sha:
             raise RuntimeError("Observer wheel changed during installation")
@@ -122,6 +176,8 @@ def qualify(profile: Path, root: Path, args: argparse.Namespace) -> None:
     shutil.copy2(HERE / "consumer.py", root)
     prior = digest(previous)
     candidate = digest(wheel)
+    if identity(profile, args.version, wheel=wheel) != info:
+        raise RuntimeError("Wheel does not contain the matrix build inputs")
     install(root, previous, package)
     run(root, package, fixture, "--smoke")
     install(root, wheel, package)
@@ -129,13 +185,9 @@ def qualify(profile: Path, root: Path, args: argparse.Namespace) -> None:
 
     # Mix actual binaries from two different roles. The SDK must reject the
     # installed pair before a child can make the requested pidlog entry.
-    native = package / "hugr_fabric" / "_native"
-    binaries = sorted(path for path in native.iterdir() if path.is_file())
-    if len(binaries) != 2:
-        raise RuntimeError("Expected the ABI and supervisor in the wheel")
-    for path in binaries:
-        if digest(path) != digest(profile / path.name):
-            raise RuntimeError(f"Unexpected installed component {path.name}")
+    for path in installed_components(package, info["native"]):
+        if digest(profile / path.name) != info["native"][path.name]:
+            raise RuntimeError(f"Build component changed: native.{path.name}")
         saved = root / path.name
         path.rename(saved)
         shutil.copy2(fixture, path)
