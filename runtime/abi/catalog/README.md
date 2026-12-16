@@ -19,7 +19,7 @@ and installed C consumer check the generated interface in CI.
 
 ## CI and maintainers
 
-Run these commands from `native/omni` in an authorized CI environment. Use a fresh, untracked
+Run these commands from the Fabric repository root in an authorized CI environment. Use a fresh, untracked
 output directory for inspection. The suite uses its own temporary directory.
 
 ```sh
