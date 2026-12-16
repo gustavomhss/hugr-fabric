@@ -17,7 +17,7 @@ sem suporte e capacidade de memória desconhecida.
 
 ## Exemplo de uso
 
-A partir de `native/omni/intelligence/`, com Rust 1.98 e as dependências disponíveis,
+A partir de `intelligence/`, com Rust 1.98 e as dependências disponíveis,
 estas são as duas entradas do [exemplo](examples/inspect/main.rs).
 
 ```text
@@ -79,7 +79,7 @@ São exemplos de leitura para a próxima integração. A captura ainda está for
 ## Aceite na CI remota
 
 O [gate do Fabric](../scripts/ci.mjs) chama [a etapa B1](ci.py) em Linux, macOS e Windows.
-Ela seleciona explicitamente `intelligence/Cargo.toml` e o pacote `fabric-intelligence`.
+Ela seleciona explicitamente `intelligence/Cargo.toml` e o pacote `wp/fabric-intelligence`.
 Preserva os testes de contrato da C0. O filtro do workspace da raiz não restringe os casos do B1.
 
 A etapa valida a revisão, registra as versões, roda Rustfmt e Clippy e exige os 20 casos

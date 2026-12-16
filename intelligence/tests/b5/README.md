@@ -8,7 +8,7 @@ a edição que a pessoa fez depois da entrega.
 
 ## 2. Completude
 
-A CI de `omni.yml` executa [ci.py](../../ci.py) no manifesto privado. Use o mesmo SHA
+A CI de `ci.yml` executa [ci.py](../../ci.py) no manifesto privado. Use o mesmo SHA
 em Linux, macOS e Windows. Acompanhe o passo Fabric Intelligence B1 até a linha
 `B5 receipt` e confira o resultado do restante do job em cada sistema. A suíte inteira
 roda antes das medições. As reaberturas usam os binários release já identificados.
@@ -31,17 +31,18 @@ numéricos disponíveis. Falta de cabeçalhos deixa a causa indeterminada.
 
 ### Como reproduzir a parte externa
 
-Em `omni.yml` na branch `fabric-intelligence`, fixe `ref` no SHA completo e informe
+Em `ci.yml` na branch `wp/fabric-intelligence`, fixe `ref` no SHA completo e informe
 `observe_attempt` como `https://github.com/OWNER/REPO/actions/runs/ID/attempts/N`.
-Use uma tentativa pública independente em andamento, sem falha inicial. Deixar o campo
+Use uma tentativa pública independente em andamento. Deixar o campo
 vazio mantém a suíte controlada e não concede crédito externo. A tentativa precisa ter
 até 100 jobs, cobertura completa e no máximo 1 MiB por rodada. O host consulta a tentativa
 e uma página em série, com limite de 10 s por GET, 15 s entre rodadas e até 80 rodadas.
 A fila do executor pode fazer a primeira leitura chegar tarde demais.
 
 O host C e o Observe D decidem sobre a mesma resposta. A pessoa vê mudanças enquanto
-o agente espera a primeira falha ou o fim. A saída do agente preserva o acompanhamento
-da pessoa. O fim exige conclusão global, todos os jobs terminados e nenhuma nova consulta.
+o agente espera a primeira falha ou o fim. Se um job já falhou, o agente recebe o aviso na leitura inicial.
+A saída do agente preserva a espera real da pessoa até a conclusão global. Um aviso
+inicial sozinho nunca conta como transição. O fim exige conclusão global, todos os jobs terminados e nenhuma nova consulta.
 Compare as rodadas de entrega, o número de GETs, atualizações, despertares e tempos de
 processamento. Os tempos com comunicação entre processos incluem o transporte local.
 O roteiro A–D controlado segue em B2. Chamadas ao modelo e tokens permanecem desconhecidos.

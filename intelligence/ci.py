@@ -1,4 +1,4 @@
-"""B1 through B5 gates. Called from native/omni by scripts/ci.mjs on all three runners."""
+"""B1 through B5 gates. Called from the Fabric root by scripts/ci.mjs on all three runners."""
 import json
 import os
 from pathlib import Path
