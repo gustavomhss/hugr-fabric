@@ -77,18 +77,16 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 cargo build --workspace --bins
+cargo build --locked -p fabric-runtime-abi -p fabric-runtime-typescript
 cargo test --workspace
 ```
 
-`cargo test` alone never builds another package's binaries (`omni-fixture`, `hugr-fabric-supervisor`); the contract
-runner fails loudly without them.
+The workspace tests consume the built CLI, fixture, supervisor and both native libraries from the same
+Cargo profile. The installed observer test also needs Node 22 with npm and Python 3.10+ with pip.
+The `--bins` step alone leaves both shared libraries out. Keep the build order in sync with `scripts/ci.mjs`.
 
-**Linux, in Docker** (any Docker host; the target dir is a volume, not your worktree):
-
-```bash
-docker run --rm -v "$PWD":/w -w /w -v fabric-cargo:/usr/local/cargo/registry -v fabric-target:/w/target \
-  -v fabric-rustup:/usr/local/rustup rust:1.98 cargo test --workspace
-```
+**Linux, in Docker**. Run the same sequence in a Rust 1.98 CI container with the prerequisites above.
+Mount the repository at `/w` and use a separate volume for `/w/target` across all three Cargo steps.
 
 - **Supervisor tests in Docker** need `--privileged`: the Linux PID-reuse test steers `ns_last_pid`, and it fails
   rather than skips without it.

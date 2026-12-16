@@ -1,7 +1,8 @@
 // A target-local registry is a consumer boundary. Only the producer sees the checkout.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync,
+  readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -113,7 +114,11 @@ export function installedRust({ root, triple, profile, catalog, supervisorPath, 
     if (mac) relocateMac(program, run);
     // A relocated client must ignore the build-time hint even if the original
     // cache still exists and contains an executable with the right filename.
-    copyFileSync(fixture, cached);
+    // The build-tree musl supervisor may still be exiting after its channel
+    // closed. Replace its directory entry without opening a running image for write.
+    const sentinel = cached + ".sentinel";
+    copyFileSync(fixture, sentinel);
+    renameSync(sentinel, cached);
     assert.notEqual(identity(cached).sha256, hashes[supervisor].sha256);
     run(program, [fixture], { cwd: deployment });
     clients.push(program);
