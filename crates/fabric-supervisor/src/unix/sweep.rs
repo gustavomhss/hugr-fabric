@@ -360,7 +360,7 @@ mod tests {
             t.gone = true;
         }
         trees.schedule_exit_scan(None, false, now);
-        assert_eq!(trees.next_scan, now, "a gone, unreleased peer is not a batching opportunity");
+        assert_eq!(trees.next_scan, now, "gone peer cannot batch");
     }
 
     #[test]
