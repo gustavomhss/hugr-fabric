@@ -30,15 +30,11 @@ impl Trees {
         self.map.values().any(needs_scan).then_some(self.next_scan)
     }
 
-    /// On Linux a natural exit can share the next inventory with the owner's Stop or another
-    /// exit. The zombie still pins the session, and Exited is already queued. Never postpone
-    /// an existing scan. macOS needs its immediate view of members being torn down.
+    /// Only batch Linux natural exits when another active tree can share the inventory. A gone record
+    /// waiting for Release is not a peer. Stop and macOS stay immediate; never postpone an earlier scan.
     pub(super) fn schedule_exit_scan(&mut self, pending: Option<Instant>, stopping: bool, now: Instant) {
-        let at = if !stopping && cfg!(target_os = "linux") {
-            now + SWEEP
-        } else {
-            now
-        };
+        let batch = cfg!(target_os = "linux") && !stopping && self.map.values().filter(|t| !t.gone).nth(1).is_some();
+        let at = if batch { now + SWEEP } else { now };
         self.next_scan = pending.map_or(at, |due| due.min(at));
         self.pin_backoff = PIN_MIN;
     }
@@ -347,6 +343,8 @@ mod tests {
         let mut trees = Trees::new(false);
         let now = Instant::now();
         let later = now + SWEEP;
+        trees.insert(i32::MAX, None, 0, Exec::Running);
+        let peer = trees.insert(i32::MAX - 1, None, 0, Exec::Running);
         trees.pin_backoff = PIN_MAX;
         trees.schedule_exit_scan(None, false, now);
         let first = if cfg!(target_os = "linux") { later } else { now };
@@ -358,6 +356,28 @@ mod tests {
         assert_eq!(trees.next_scan, now);
         trees.schedule_exit_scan(Some(later), true, now);
         assert_eq!(trees.next_scan, now);
+        if let Some(t) = trees.map.get_mut(&peer) {
+            t.gone = true;
+        }
+        trees.schedule_exit_scan(None, false, now);
+        assert_eq!(trees.next_scan, now, "a gone, unreleased peer is not a batching opportunity");
+    }
+
+    #[test]
+    fn a_shared_sweep_still_requires_two_complete_empty_inventories() {
+        let mut trees = Trees::new(false);
+        trees.insert(i32::MAX, None, 0, Exec::Running);
+        trees.insert(i32::MAX - 1, None, 0, Exec::Running);
+        for t in trees.map.values_mut() {
+            t.exit = Some(fabric_proto::Exit::Code(0)); // synthetic, absent sessions; real shared inventory
+        }
+        let now = trees.next_scan;
+        trees.sweep(now, &mut Vec::new());
+        assert!(trees.complete && trees.map.values().all(|t| t.empty_scans == 1 && !t.gone));
+        trees.sweep(now + SWEEP / 2, &mut Vec::new());
+        assert_eq!(trees.active(), 2);
+        trees.sweep(now + SWEEP, &mut Vec::new());
+        assert!(trees.complete && trees.map.values().all(|t| t.empty_scans == 2 && t.gone));
     }
 
     #[test]
