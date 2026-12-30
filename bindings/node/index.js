@@ -2,6 +2,7 @@
 const { existsSync, readFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const { nativePackageName } = require("./npm-names.cjs");
+const { makeSpawnWithOutput } = require("./preclaimed.cjs");
 
 // The platform packages (ADR-0004) each hold the addon, supervisor and service for one OS/CPU/libc.
 const PLATFORMS = {
@@ -382,6 +383,7 @@ module.exports = {
   quarantineProtectedDisposeBatch, quarantineProtectedDisposeBatchAvailable,
   quarantineDisposeAvailable, quarantineDisposeBatchAvailable, quarantineRenameExclusiveAvailable,
   run, spawn, configure, FabricError, protectProcessMemory, socketPeerIdentity, socketPeerAvailable,
+  spawnWithOutput: makeSpawnWithOutput({ load, start, PipeChild, items, refused }),
 };
 module.exports.protectedBlobIdentity = quarantineOperation("protectedBlobIdentity");
 module.exports.protectedBlobRead = protectedBlobReader("protectedBlobRead", "Protected blob primitive unavailable");

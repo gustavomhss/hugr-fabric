@@ -34,6 +34,17 @@ export function spawn(command: string, args?: readonly string[], options?: Spawn
 export function spawn(command: string, args?: readonly string[], options?: SpawnOptions): PipeChild | PtyChild;
 
 /**
+ * Starts a binary pipe child and reserves its sole output consumer before either native reader starts.
+ * The returned iterator is already claimed; child.output and child.lines() cannot claim it again.
+ * Backpressure applies while attached and live; detach, stop and tree end still release it.
+ * Rejects on startup or handoff failure; never falls back to ordinary spawn with an older addon.
+ */
+export function spawnWithOutput(
+  command: string, args?: readonly string[],
+  options?: SpawnOptions & { pty?: undefined; text?: false; backpressure?: true },
+): Promise<{ child: PipeChild<Uint8Array>; output: AsyncIterableIterator<Chunk<Uint8Array>> }>;
+
+/**
  * Where the native addon and the supervisor are (amendment WP-H). Optional: by default the addon is the installed
  * platform package and the supervisor sits next to it. Call it before the first `run()` or `spawn()`; it loads the
  * addon at once. Afterwards it throws `INVALID_ARGUMENT`. Resolution: `configure()`'s paths, then the variables

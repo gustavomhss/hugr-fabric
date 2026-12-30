@@ -40,7 +40,7 @@ try {
   const main = realpathSync(createRequire(join(project, "package.json")).resolve("hugr-fabric"));
   const addon = realpathSync(createRequire(main).resolve(nativePackageName(packageProof.id)));
   const paths = { main, declarations: join(dirname(main), "index.d.ts"), package: join(dirname(main), "package.json"),
-    packageNames: join(dirname(main), "npm-names.cjs"),
+    packageNames: join(dirname(main), "npm-names.cjs"), preclaimed: join(dirname(main), "preclaimed.cjs"),
     addon, supervisor: join(dirname(addon), "hugr-fabric-supervisor"), service: join(dirname(addon), "hugr-fabric-service") };
   const files = Object.fromEntries(Object.entries(paths).map(([name, path]) => {
     const actual = realpathSync(path);
@@ -51,7 +51,7 @@ try {
   for (const [name, key] of [["addon", "hugr_fabric.node"], ["supervisor", "hugr-fabric-supervisor"], ["service", "hugr-fabric-service"]]) {
     assert.equal(files[name].sha256, packageProof.sha256[key], `installed ${name} changed after K9`);
   }
-  for (const [name, key] of [["main", "index.js"], ["declarations", "index.d.ts"], ["package", "package.json"], ["packageNames", "npm-names.cjs"]]) {
+  for (const [name, key] of [["main", "index.js"], ["declarations", "index.d.ts"], ["package", "package.json"], ["packageNames", "npm-names.cjs"], ["preclaimed", "preclaimed.cjs"]]) {
     assert.equal(files[name].sha256, packageProof.mainFiles?.[key], `installed ${key} changed after K9`);
   }
   const version = JSON.parse(readFileSync(paths.package, "utf8")).version;

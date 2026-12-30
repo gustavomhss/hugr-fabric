@@ -184,9 +184,22 @@ impl Child {
         tap: Option<crate::io::Tap>,
         rollback: impl FnOnce(Life),
     ) -> Result<Child, Error> {
+        Self::assemble_with(rt, spawned, grace, rollback, |rt, source| {
+            Pumps::start_with(rt, source, text, collection_limit, tap).map(|pumps| (pumps, ()))
+        })
+        .map(|(child, ())| child)
+    }
+
+    fn assemble_with<T>(
+        rt: &Handle,
+        spawned: Spawned,
+        grace: Duration,
+        rollback: impl FnOnce(Life),
+        start_pumps: impl FnOnce(&Handle, Source) -> Result<(Pumps, T), Error>,
+    ) -> Result<(Child, T), Error> {
         let Spawned { tree, pid, stdio } = spawned;
         let life = Life::new(tree);
-        let (pumps, stdin) = match ends(rt, stdio, text, collection_limit, tap) {
+        let (pumps, stdin, reserved) = match ends(rt, stdio, start_pumps) {
             Ok(ends) => ends,
             Err(e) => {
                 rollback(life);
@@ -208,7 +221,7 @@ impl Child {
                 }
             });
         }
-        Ok(Child { pid, inner })
+        Ok((Child { pid, inner }, reserved))
     }
 }
 
@@ -223,13 +236,11 @@ impl Drop for Child {
 }
 
 /// Starts draining the output of a started tree and takes its input.
-fn ends(
+fn ends<T>(
     rt: &Handle,
     stdio: HostStdio,
-    text: bool,
-    collection_limit: Option<usize>,
-    tap: Option<crate::io::Tap>,
-) -> Result<(Pumps, Option<Stdin>), Error> {
+    start_pumps: impl FnOnce(&Handle, Source) -> Result<(Pumps, T), Error>,
+) -> Result<(Pumps, Option<Stdin>, T), Error> {
     #[cfg(test)]
     if super::tests::managed::fail_ends() {
         return Err(Error::host_ends(
@@ -241,9 +252,9 @@ fn ends(
         HostStdio::Pipes { stdin, stdout, stderr } => (Source::Pipes { stdout, stderr }, stdin),
         HostStdio::Pty { output, input } => (Source::Pty { output }, Some(input)),
     };
-    let pumps = Pumps::start_with(rt, source, text, collection_limit, tap)?;
+    let (pumps, reserved) = start_pumps(rt, source)?;
     match input.map(|sink| Stdin::start(rt, sink)).transpose() {
-        Ok(stdin) => Ok((pumps, stdin)),
+        Ok(stdin) => Ok((pumps, stdin, reserved)),
         Err(e) => {
             pumps.end();
             Err(e)
@@ -303,6 +314,28 @@ impl Deref for PtyChild {
 
 /// Starts a pipe child (`InvalidArgument` if `req.mode` is a terminal).
 pub(crate) fn spawn_pipe(req: &Request, opts: &Options, collection_limit: Option<usize>) -> Result<PipeChild, Error> {
+    spawn_pipe_using(req, opts, |rt, spawned, grace| {
+        let child = Child::start(rt, spawned, opts.text, grace, collection_limit)?;
+        if opts.backpressure {
+            child.inner.pumps.hold(); // before anyone can claim the output
+        }
+        Ok((child, ()))
+    })
+    .map(|(child, ())| child)
+}
+
+/// Starts a binary pipe child with its output already reserved under backpressure.
+pub(crate) fn spawn_pipe_with_output(req: &Request, opts: &Options) -> Result<(PipeChild, Output), Error> {
+    spawn_pipe_using(req, opts, |rt, spawned, grace| {
+        Child::assemble_with(rt, spawned, grace, |life| life.kill(), Pumps::start_with_output)
+    })
+}
+
+fn spawn_pipe_using<T>(
+    req: &Request,
+    opts: &Options,
+    start: impl FnOnce(&Handle, Spawned, Duration) -> Result<(Child, T), Error>,
+) -> Result<(PipeChild, T), Error> {
     if let Mode::Pty(_) = req.mode {
         return Err(Error::pty_needs_spawn_pty());
     }
@@ -311,13 +344,10 @@ pub(crate) fn spawn_pipe(req: &Request, opts: &Options, collection_limit: Option
     let rt = client::runtime()?;
     let grace = spec.grace;
     let spawned = client::spawn(spec)?;
-    let child = Child::start(rt.handle(), spawned, opts.text, grace, collection_limit)?;
-    if opts.backpressure {
-        child.inner.pumps.hold(); // before anyone can claim the output
-    }
+    let (child, reserved) = start(rt.handle(), spawned, grace)?;
     deadline::arm(rt.handle(), &child.inner, req.timeout, opts.cancel.clone());
     memory::arm(rt.handle(), &child.inner, child.pid, req.max_rss_bytes);
-    Ok(PipeChild { child })
+    Ok((PipeChild { child }, reserved))
 }
 
 /// Starts a terminal child.

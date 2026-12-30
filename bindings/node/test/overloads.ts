@@ -2,7 +2,7 @@
 // unless `text: false`), `FabricError.code` as a closed set, the `reason` union and `await using` / `for await` on a Child. Checked by `tsc -p test/tsconfig.json` against the frozen
 // index.d.ts; nothing here runs. A `@ts-expect-error` that stops being an error is itself an error, so every line that
 // says "wrong" can fail.
-import { FabricError, run, spawn, type Child, type Exit, type PipeChild, type PtyChild, type RunResult, type SpawnOptions } from "hugr-fabric";
+import { FabricError, run, spawn, spawnWithOutput, type Child, type Exit, type PipeChild, type PtyChild, type RunResult, type SpawnOptions } from "hugr-fabric";
 
 declare const options: SpawnOptions;
 declare const flag: boolean;
@@ -117,3 +117,18 @@ for await (const line of scoped.lines()) {
 
 export { code, asError, partial, reasonText, piped, sized, either, shared, result, notPipe, closed, disposable };
 export { trimmed, explicit, raw, eitherData, notBytes, sizedBytes, asChild, dynamicData };
+
+const reserved = await spawnWithOutput("x", [], { text: false, backpressure: true });
+const reservedChild: PipeChild<Uint8Array> = reserved.child;
+for await (const chunk of reserved.output) {
+  const data: Uint8Array = chunk.data;
+  void data;
+  break;
+}
+void reservedChild.closeStdin();
+// @ts-expect-error a preclaimed terminal is unsupported
+await spawnWithOutput("x", [], { pty: true });
+// @ts-expect-error preclaimed output is binary
+await spawnWithOutput("x", [], { text: true });
+// @ts-expect-error preclaimed output requires backpressure
+await spawnWithOutput("x", [], { backpressure: false });

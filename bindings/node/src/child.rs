@@ -19,6 +19,7 @@ use hugr_fabric::{Child, Chunk, Line, Lines, Output, PipeChild, PtyChild, PtySiz
 
 use crate::convert::{self, Bytes, Cancel, ChunkJs, DroppedJs, Js, LineJs};
 use crate::{error, exec};
+mod preclaimed;
 
 /// How often the keeper asks whether a collected child's tree is gone (at most).
 const RECHECK: Duration = Duration::from_secs(1);
