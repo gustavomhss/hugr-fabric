@@ -5,7 +5,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use super::super::queue::ATTACHED;
-use super::{MIB, bounded, bytes, child, done, feed, losses, pattern, runtime, until};
+use super::super::{Pumps, Source};
+use super::{MIB, bounded, bytes, child, done, feed, losses, pattern, pipe, runtime, until};
+use crate::types::Stream;
 
 /// 40 MiB into a consumer that has not read yet: the queue fills to the 16 MiB budget and the writer waits
 /// (it has not finished); once the consumer reads, every byte arrives in order with no gap and nothing dropped.
@@ -89,4 +91,77 @@ fn with_no_consumer_the_usual_budget_applies() {
     drop(done(feed(out, pattern(20 * MIB))));
     bounded(&rt, pumps.ended());
     assert!(pumps.dropped().stdout > 0);
+}
+
+/// The writers are already live when the pumps start. Both readers must start with the same reserved binary
+/// consumer, not an unattached budget; neither writer can finish until that consumer reads.
+#[test]
+fn preclaimed_pumps_hold_both_live_writers_before_first_read() {
+    let rt = runtime();
+    let ((out, out_w), (err, err_w)) = (pipe(), pipe());
+    let stdout = pattern(20 * MIB);
+    let stderr = pattern(33 * MIB + 17);
+    let writer_out = feed(out_w, stdout.clone());
+    let writer_err = feed(err_w, stderr.clone());
+    let source = Source::Pipes {
+        stdout: out,
+        stderr: Some(err),
+    };
+    let (pumps, mut output) = Pumps::start_with_output(rt.handle(), source).unwrap();
+    assert!(pumps.output().is_err());
+    assert!(pumps.lines().is_err());
+    assert_eq!(pumps.dropped().stdout, 0);
+    assert_eq!(pumps.dropped().stderr, 0);
+    let shared = &pumps.shared;
+    until(|| (0..2).all(|slot| shared.queued(slot) + 64 * 1024 > ATTACHED));
+    assert!(matches!(
+        writer_out.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    assert!(matches!(
+        writer_err.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    assert_eq!(pumps.dropped().stdout, 0);
+    assert_eq!(pumps.dropped().stderr, 0);
+    let mut got = [Vec::new(), Vec::new()];
+    bounded(&rt, async {
+        while got[0].len() < stdout.len() || got[1].len() < stderr.len() {
+            let item = output.next().await.unwrap().unwrap();
+            let slot = match item.stream {
+                Stream::Stdout => 0,
+                Stream::Stderr => 1,
+                Stream::Pty => panic!("unexpected terminal output"),
+            };
+            assert!(losses(std::slice::from_ref(&item)).iter().all(|&n| n == 0));
+            got[slot].extend(bytes(&[item]));
+        }
+    });
+    drop(done(writer_out));
+    drop(done(writer_err));
+    bounded(&rt, pumps.ended());
+    assert_eq!(got, [stdout, stderr]);
+    assert_eq!(pumps.dropped().stdout, 0);
+    assert_eq!(pumps.dropped().stderr, 0);
+}
+
+/// No first read is required to release a reserved consumer. Detachment is permanent and lets the child finish.
+#[test]
+fn dropping_preclaimed_output_before_first_read_releases_writer() {
+    let rt = runtime();
+    let ((out, out_w), (err, err_w)) = (pipe(), pipe());
+    drop(err_w);
+    let source = Source::Pipes {
+        stdout: out,
+        stderr: Some(err),
+    };
+    let (pumps, output) = Pumps::start_with_output(rt.handle(), source).unwrap();
+    let total = 24 * MIB;
+    let writer = feed(out_w, pattern(total));
+    until(|| pumps.shared.queued(0) + 64 * 1024 > ATTACHED);
+    drop(output);
+    drop(done(writer));
+    bounded(&rt, pumps.ended());
+    assert!(pumps.output().is_err());
+    assert_eq!(pumps.dropped().stdout, total as u64);
 }

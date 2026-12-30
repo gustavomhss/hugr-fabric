@@ -18,7 +18,7 @@ mod tests;
 use tokio_util::sync::CancellationToken;
 
 pub use child::{Child, PipeChild, PtyChild};
-pub(crate) use child::{spawn_pipe, spawn_pty};
+pub(crate) use child::{spawn_pipe, spawn_pipe_with_output, spawn_pty};
 pub(crate) use managed::{ManagedChild, ManagedEvent, StagePorts, spawn_managed};
 pub use owned::RunHandle;
 pub(crate) use run::run_owned;

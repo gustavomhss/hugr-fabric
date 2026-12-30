@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::Error;
+use crate::io::Output;
 use crate::process::{self, Options, PipeChild, PtyChild, RunHandle};
 use crate::spawn::{Mode, Request};
 use crate::types::{PtySize, RunOutput, Stdin};
@@ -175,6 +176,15 @@ impl Command {
     /// Starts the process with pipes. Fails with `InvalidArgument` if `pty()` was set (use `spawn_pty()`).
     pub fn spawn(&self) -> Result<PipeChild, Error> {
         process::spawn_pipe(&self.request(self.pty), &self.opts, None)
+    }
+
+    /// Starts a pipe child and reserves its sole binary output consumer with backpressure before either reader
+    /// starts. The returned output is already claimed; `output()` and `lines()` cannot claim it again.
+    /// Selects binary data and backpressure regardless of `text()` and `backpressure()` builder values.
+    /// As with `spawn()`, a terminal is refused before a process starts. Detaching, stopping and ending the
+    /// tree still release backpressure under the usual output rules.
+    pub fn spawn_with_output(&self) -> Result<(PipeChild, Output), Error> {
+        process::spawn_pipe_with_output(&self.request(self.pty), &self.opts)
     }
 
     /// Starts the process inside a terminal (the `pty()` size, or 80 x 24).

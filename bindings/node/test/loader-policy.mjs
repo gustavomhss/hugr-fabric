@@ -7,6 +7,7 @@ import test from "node:test";
 import { Script } from "node:vm";
 import { PLATFORMS } from "../npm/pack.mjs";
 import { nativePackageName } from "../npm-names.cjs";
+import { makeSpawnWithOutput } from "../preclaimed.cjs";
 
 const source = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 
@@ -25,6 +26,7 @@ function loader(id = "win32-x64-msvc", { env = {}, installed = true, checkout = 
   const lookups = [];
   const require = (name) => {
     if (name === "./npm-names.cjs") return { nativePackageName };
+    if (name === "./preclaimed.cjs") return { makeSpawnWithOutput };
     if (name === "node:path") return paths;
     if (name === "node:fs") return {
       existsSync: (path) => checkout && path === built,

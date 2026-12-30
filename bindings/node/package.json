@@ -16,7 +16,7 @@
   "types": "index.d.ts",
   "bin": { "hugr-fabric": "cli/main.cjs" },
   "files": [
-    "index.js", "index.d.ts", "npm-names.cjs",
+    "index.js", "index.d.ts", "npm-names.cjs", "preclaimed.cjs",
     "cli/main.cjs", "cli/paths.cjs", "cli/client.cjs",
     "cli/resolve.cjs", "cli/install.cjs", "cli/units.cjs",
     "cli/sessions.cjs", "cli/shell.cjs", "cli/shell-files.cjs"

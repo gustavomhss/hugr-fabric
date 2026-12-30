@@ -243,7 +243,7 @@ try {
   mkdirSync(proofs, { recursive: true });
   writeFileSync(join(proofs, `${id}-${runtime}.json`), JSON.stringify({
     id, identity, runtimeBinary, runtimeSha256: createHash("sha256").update(readFileSync(execPath)).digest("hex"), binaries, crtImports,
-    mainFiles: Object.fromEntries(["index.js", "index.d.ts", "package.json", "npm-names.cjs"].map((name) => [name, createHash("sha256").update(readFileSync(join(dirname(main), name))).digest("hex")])),
+    mainFiles: Object.fromEntries(["index.js", "index.d.ts", "package.json", "npm-names.cjs", "preclaimed.cjs"].map((name) => [name, createHash("sha256").update(readFileSync(join(dirname(main), name))).digest("hex")])),
     sha256,
     ...(vendorStage && { source: vendorStage.proof.source, vendorConpty: vendorStage.proof.checks.vendorConpty }),
     tarballs: entries.filter((e) => names.includes(e.json.name)).map((e) => ({ name: e.json.name, sha256: createHash("sha256").update(readFileSync(e.file)).digest("hex") })),

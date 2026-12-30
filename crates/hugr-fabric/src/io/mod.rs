@@ -74,6 +74,25 @@ impl Pumps {
         collection_limit: Option<usize>,
         tap: Option<Tap>,
     ) -> Result<Pumps, Error> {
+        Self::start_before_read(rt, source, text, collection_limit, tap, |_| Ok(())).map(|(pumps, ())| pumps)
+    }
+
+    /// Reserves the sole binary consumer and enables backpressure before either pipe reader starts.
+    pub(crate) fn start_with_output(rt: &tokio::runtime::Handle, source: Source) -> Result<(Pumps, Output), Error> {
+        Self::start_before_read(rt, source, false, None, None, |pumps| {
+            pumps.hold();
+            pumps.output()
+        })
+    }
+
+    fn start_before_read<T>(
+        rt: &tokio::runtime::Handle,
+        source: Source,
+        text: bool,
+        collection_limit: Option<usize>,
+        tap: Option<Tap>,
+        reserve: impl FnOnce(&Pumps) -> Result<T, Error>,
+    ) -> Result<(Pumps, T), Error> {
         let (streams, first, second, pty) = match source {
             Source::Pipes { stdout, stderr } => ([Stream::Stdout, Stream::Stderr], stdout, stderr, false),
             Source::Pty { output } => ([Stream::Pty, Stream::Stderr], output, None, true),
@@ -82,11 +101,12 @@ impl Pumps {
         shared.tap = tap;
         let shared = Arc::new(shared);
         let pumps = Pumps { shared, rt: rt.clone() };
+        let reserved = reserve(&pumps)?;
         queue::read(&pumps.shared, 0, first, pty)?;
         if let Some(stderr) = second {
             queue::read(&pumps.shared, 1, stderr, false)?;
         }
-        Ok(pumps)
+        Ok((pumps, reserved))
     }
 
     /// Backpressure (WP-H, before any claim): while a consumer is attached, a full stream stops being read

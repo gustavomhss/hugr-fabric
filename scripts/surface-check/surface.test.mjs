@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
+import { registerBindingPreclaimedTests } from "./binding-preclaimed.test.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const made = [];
@@ -77,6 +78,7 @@ Child | Child, Child.pid, Child.stop, Child.stop.graceMs | Child, Child.pid, Chi
 `,
   "bindings/node/index.js": `"use strict";\nconst { existsSync } = require("node:fs");\nmodule.exports = { run: () => existsSync(".") };\n`,
   "bindings/node/npm-names.cjs": readFileSync(join(here, "../../bindings/node/npm-names.cjs"), "utf8"),
+  "bindings/node/preclaimed.cjs": readFileSync(join(here, "../../bindings/node/preclaimed.cjs"), "utf8"),
   "bindings/node/src/lib.rs": `//! binding\nuse hugr_fabric::Command;\npub fn make() -> Command {\n    Command::new()\n}\n`,
   "bindings/node/Cargo.toml": `[package]\nname = "x"\nversion = "0.0.0"\nedition = "2024"\n\n[dependencies]\n# a comment\nhugr-fabric = "0.0.0"\nnapi = "3"\nnapi-derive = "3"\n\n[dev-dependencies]\ntokio = "1"\n\n[build-dependencies]\nnapi-build = "2"\n`,
 };
@@ -249,20 +251,7 @@ test("binding: the clean tree passes", () => {
   expects(binding(), 0, "binding sources OK");
 });
 
-test("binding: only the checked package-name edge is allowed, and its helper stays guarded", () => {
-  const js = (text) => ({ "bindings/node/index.js": (t) => `${t}const { nativePackageName } = ${text}\n` });
-  for (const call of ['require("./npm-names.cjs");', "require('./npm-names.cjs');"]) expects(binding(js(call)), 0);
-  for (const text of ["process.kill(1);", "setTimeout(() => {}, 1);", "require(name);", "import(name);", 'require("./other.cjs");', 'require("./npm-names.cjs");'])
-    expects(binding({ "bindings/node/npm-names.cjs": (t) => `${t}${text}\n` }), 1, "npm-names.cjs:");
-  for (const text of [
-    'require("./npm-names.cjs"); require("./other.cjs");',
-    'require("./npm-names.cjs" + suffix);', 'require("./npm-names.cjs", suffix);',
-    'require("./npm-names.cjs/../npm-names.cjs");', 'require(`./npm-names.cjs`);',
-    'module.require("./npm-names.cjs");', 'module. require("./npm-names.cjs");', 'module.\trequire("./npm-names.cjs");', 'module./* note */require("./npm-names.cjs");',
-  ]) expects(binding(js(text)), 1, "index.js:4", "another local file");
-  for (const trivia of ["\n", " // note\n"]) expects(binding(js(`module.${trivia}require("./npm-names.cjs");`)), 1, "index.js:5", "another local file");
-  for (const edits of [{}, js("process.kill(1);")]) expects(binding({ ...edits, "bindings/node/npm-names.cjs": null }), 2, "npm-names.cjs");
-});
+registerBindingPreclaimedTests({ test, binding, expects });
 
 test("binding: child_process, process.kill and setTimeout in index.js fail and name the line", () => {
   expects(binding({ "bindings/node/index.js": (t) => `${t}const cp = require("node:child_process");\n` }), 1, "index.js:4", "child_process");

@@ -977,3 +977,12 @@ Merge no bundle só com os 5 campos em `pass`, zero P0/P1 e a verificação do l
 - 2026-11-27 · A observação de membros do Activity Monitor usa um worker somente leitura por supervisor. A thread de controle continua dona de spawn, stop e estado das árvores. O host negocia `Observe` pelo bit 2 de `Ready.info`.
 
 - 2026-12-02 · Stakeholder aprovou planejar e executar o modelo standalone de instalação única, independente de agente. Lead (D12): ADR-0006 separa o daemon de descoberta do supervisor por host; aprova `serde`/`serde_json` já travados para o protocolo do novo executável e `libc` em sua fronteira `sys`. Sem mudança no contrato congelado do SDK. Gates desta mudança somente no GitHub Actions Linux; plataformas sem execução permanecem não qualificadas. Contenção automática de processos externos exige um backend futuro com fronteira real e não é inferida do inventário.
+
+
+- 2026-12-30 · Owner-approved local implementation, lead decision: additive `Command::spawn_with_output` /
+  `spawnWithOutput` under the existing *spawn* concept. Reserve the unique binary consumer and enable
+  backpressure before either pipe reader starts, with an owned child/output pair and failed-handoff rollback.
+  Ordinary spawn, run, terminals, managed sessions, wait/stop/detach, budgets and loss reporting remain unchanged.
+  A held-open synthetic child demonstrated exact pre-claim loss (31 MiB with a 1 MiB unclaimed budget); the
+  claimed comparison conserved every byte. This closes the demonstrated pre-claim window, not every possible
+  output loss after end/detach. Linux-local proof only until platform qualification; publication separate.

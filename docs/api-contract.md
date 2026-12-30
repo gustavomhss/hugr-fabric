@@ -335,3 +335,25 @@ termination requests receive a shared 100 ms observation window, sampled every 1
 loop. Only a signalled pinned handle confirms exit; a failed request, failed observation, or elapsed window remains
 unknown. The supervisor holds at most 1,024 selective-stop process handles across pending receipts and rejects an
 over-cap request before pinning or terminating any member.
+
+
+## Amendment: preclaimed pipe output (lead decision, 2026-12-30)
+
+An additive operation under the existing *spawn* concept, for a host that must reserve its consumer before
+native readers begin: Rust `Command::spawn_with_output()` returns `(PipeChild, Output)`; TypeScript
+`await spawnWithOutput(command, args?, options?)` returns `{ child, output }`. A terminal is refused before
+spawning; the Rust operation selects binary data and backpressure regardless of those builder values; the
+TypeScript operation allows only omitted or `text: false` and omitted or `backpressure: true`. All other
+ordinary pipe spawn options and validation continue to apply.
+
+Both readers start with the same single output consumer already claimed and backpressure enabled. The caller
+may delay its first read: while the consumer remains attached and the tree is live, each stream holds its
+existing attached budget (16 MiB) and applies backpressure as in WP-H. Neither ordinary `child.output` nor
+`child.lines()` may claim the output a second time. The returned JS iterator detaches even when returned before
+its first read. Stop, abort, detach and tree end retain their existing release and drain rules; any loss in
+those states is still counted and reported. This operation is not a promise of complete output after such a
+release or a replacement for `run()`'s independent collection limit.
+
+A missing native capability is rejected before any child starts; the JS binding never substitutes ordinary
+`spawn`. The wrapper commits the native reservation only when it holds both public handles; failed handoff
+rolls back the whole tree and rejects. A completed child has the ordinary ownership and teardown behavior.
